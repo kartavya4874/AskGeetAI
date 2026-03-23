@@ -1,13 +1,41 @@
-let sessionId = null;
+let sessionId = sessionStorage.getItem('sessionId') || null;
 const chatBox = document.getElementById('chat-box');
 const inputArea = document.getElementById('input-area');
 const userInput = document.getElementById('user-input');
 const controlsArea = document.getElementById('controls-area');
 
+// Auto-expand textarea
+userInput.addEventListener('input', function() {
+    this.style.height = 'auto';
+    this.style.height = (this.scrollHeight) + 'px';
+});
+
 // On Load
 window.onload = function () {
-    initChat();
+    if (sessionId) {
+        // If we have a session, maybe we just wait for user to type, or call a status API. 
+        // GeetaAI doesn't have a status API, so let's just show a welcome back message.
+        addMessage("Welcome back! How can I help you today?", "bot");
+        configureInput({input_type: "text"});
+    } else {
+        initChat();
+    }
 };
+
+function setInputState(disabled) {
+    userInput.disabled = disabled;
+    document.getElementById('send-btn').disabled = disabled;
+    if (!disabled) {
+        userInput.focus();
+    } else {
+        userInput.style.opacity = "0.5";
+        document.getElementById('send-btn').style.opacity = "0.5";
+    }
+    if (!disabled) {
+        userInput.style.opacity = "1";
+        document.getElementById('send-btn').style.opacity = "1";
+    }
+}
 
 async function initChat() {
     // Call Start API
@@ -41,10 +69,12 @@ async function restartChat() {
 
         // Reset session ID to start fresh
         sessionId = null;
+        sessionStorage.removeItem('sessionId');
 
         // Handle the restart response - no delays for instant restart
         if (data.session_id) {
             sessionId = data.session_id;
+            sessionStorage.setItem('sessionId', sessionId);
         }
 
         // Display messages instantly without delays for restart
@@ -65,6 +95,7 @@ async function restartChat() {
 function handleBotResponse(data) {
     if (data.session_id) {
         sessionId = data.session_id; // Store session
+        sessionStorage.setItem('sessionId', sessionId);
     }
 
     // Display messages with delay
@@ -90,10 +121,12 @@ function handleBotResponse(data) {
 }
 
 function configureInput(data) {
+    // Enable input again
+    setInputState(false);
+    
     // Clear previous inputs
     userInput.value = '';
-    inputArea.classList.remove('active');
-    userInput.value = '';
+    userInput.style.height = 'auto'; // reset height
     inputArea.classList.remove('active');
     // controlsArea removed
 
@@ -169,6 +202,9 @@ async function callMessageApi(messageOrValue) {
         return restartChat();
     }
 
+    // Disable inputs
+    setInputState(true);
+
     // Show typing generic
     const removeTyping = await showTypingIndicator(false); // Immediate typing
 
@@ -240,7 +276,10 @@ function showTypingIndicator(withPromise = true) {
 }
 
 function parseMarkdown(text) {
-    // Simple parser for bold and lists
+    if (typeof marked !== 'undefined') {
+        return marked.parse(text);
+    }
+    // Fallback if marked is not loaded
     let html = text
         .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>') // Bold
         .replace(/\n- (.*)/g, '<br>• $1') // Lists
@@ -249,8 +288,8 @@ function parseMarkdown(text) {
 }
 
 // Enter key to send
-userInput.addEventListener("keypress", function (event) {
-    if (event.key === "Enter") {
+userInput.addEventListener("keydown", function (event) {
+    if (event.key === "Enter" && !event.shiftKey) {
         event.preventDefault();
         sendMessage();
     }

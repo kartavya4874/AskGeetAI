@@ -1,19 +1,29 @@
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 from typing import Optional, List, Dict
-from .session import create_session, get_session, update_session_state, delete_session
+from .session import create_session, get_session, update_session_state, delete_session, cleanup_sessions
 from .database import create_db_and_tables, save_user
+from slowapi import Limiter
+from slowapi.util import get_remote_address
 from dotenv import load_dotenv
 import os
+import re
+import logging
 from pathlib import Path
+
+# Configure logging
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+limiter = Limiter(key_func=get_remote_address)
 
 # Robust .env loading
 base_dir = Path(__file__).resolve().parent.parent
 env_path = base_dir / ".env"
 load_dotenv(dotenv_path=env_path)
 
-print(f"DEBUG: Looking for .env at: {env_path}")
-print(f"DEBUG: .env exists: {env_path.exists()}")
+logger.info(f"Looking for .env at: {env_path}")
+logger.info(f".env exists: {env_path.exists()}")
 
 # Initialize DB on startup
 create_db_and_tables()
@@ -34,7 +44,8 @@ class BotResponse(BaseModel):
     placeholder: Optional[str] = None
 
 @router.post("/api/start", response_model=BotResponse)
-async def start_chat(user_input: UserInput):
+@limiter.limit("10/minute")
+async def start_chat(request: Request, user_input: UserInput):
     """
     Initializes chat. Expects user name in 'name' field if it's the very first step,
     or just starts the handshake.
@@ -58,7 +69,8 @@ async def start_chat(user_input: UserInput):
     )
 
 @router.post("/api/restart", response_model=BotResponse)
-async def restart_chat(user_input: UserInput):
+@limiter.limit("10/minute")
+async def restart_chat(request: Request, user_input: UserInput):
     """
     Clears the current session and starts fresh.
     """
@@ -74,76 +86,93 @@ async def restart_chat(user_input: UserInput):
         input_type="text"
     )
 
-@router.post("/api/message", response_model=BotResponse)
-async def chat_message(user_input: UserInput):
-    session_id = user_input.session_id
-    text = user_input.message
+def handle_new_user(text: str) -> BotResponse:
+    # Clean up old sessions periodically
+    cleanup_sessions()
     
-    # Check if this is the Name submission
-    if not session_id and text:
-        # Create session now
-        session_id = create_session(text)
-        session = get_session(session_id)
-        
-        # Instead of going to main menu, ask for mobile number
-        update_session_state(session_id, "AWAITING_MOBILE")
+    session_id = create_session(text)
+    update_session_state(session_id, "AWAITING_MOBILE")
+    return BotResponse(
+        session_id=session_id,
+        messages=[f"Nice to meet you, {text}!", "Please enter your mobile number (with country code, e.g., +91...)."],
+        buttons=[],
+        input_type="tel",
+        placeholder="+91..."
+    )
+
+def handle_awaiting_mobile(session, session_id: str, text: str) -> BotResponse:
+    # Sanitize and format mobile number
+    mobile = text.strip().replace(" ", "")
+    
+    # Check for valid structure using regex: Optional '+', followed by 10 to 15 digits
+    if not re.match(r"^\+?[1-9]\d{9,14}$", mobile):
         return BotResponse(
             session_id=session_id,
-            messages=[f"Nice to meet you, {text}!", "Please enter your mobile number (with country code, e.g., +91...)."],
+            messages=["Please enter a valid mobile number with country code.", "Example: +919876543210"],
             buttons=[],
             input_type="tel",
             placeholder="+91..."
         )
 
-    session = get_session(session_id)
-    if not session:
-        return BotResponse(session_id="", messages=["Session expired. Please restart."], buttons=[{"text": "Restart", "value": "restart"}], input_type="button")
-
-    # Handle Verification Flow
-    state = session.get("state")
-    
-    if state == "AWAITING_MOBILE":
-        # Sanitize and format mobile number
-        mobile = text.strip().replace(" ", "")
-        
-        # If it's a 10-digit number, assume +91 (India) as default
-        if len(mobile) == 10 and mobile.isdigit():
-            mobile = f"+91{mobile}"
-        elif not mobile.startswith("+"):
-            return BotResponse(
-                session_id=session_id,
-                messages=["Please include your country code (e.g., +91 for India).", "Example: +91 9876543210"],
-                buttons=[],
-                input_type="tel",
-                placeholder="+91..."
-            )
-
-        # Save to DB and move to Main Menu directly
-        save_user(session.get("name"), mobile)
-        
-        update_session_state(session_id, "main_menu")
+    # If it's a 10-digit Indian number without +91, format it automatically
+    if len(mobile) == 10 and mobile.isdigit():
+        mobile = f"+91{mobile}"
+    elif not mobile.startswith("+"):
         return BotResponse(
             session_id=session_id,
-            messages=["Thanks for providing your number!", "How can I help you today?"],
-            buttons=[
-                {"text": "Explore Schools & Courses", "value": "flow_schools"},
-                {"text": "Scholarships & Financial Aid", "value": "flow_scholarships"},
-                {"text": "Campus & Facilities", "value": "flow_campus"},
-                {"text": "Co-curricular & Student Activities", "value": "flow_cocurricular"},
-                {"text": "Placements Overview", "value": "flow_placements"},
-                {"text": "Contact University", "value": "flow_contact"},
-                {"text": "Exit", "value": "exit"}
-            ],
+            messages=["Please include your country code (e.g., +91 for India).", "Example: +919876543210"],
+            buttons=[],
+            input_type="tel",
+            placeholder="+91..."
+        )
+
+    # Save to DB and move to Main Menu directly
+    save_user(session.get("name"), mobile)
+    
+    update_session_state(session_id, "main_menu")
+    return BotResponse(
+        session_id=session_id,
+        messages=["Thanks for providing your number!", "How can I help you today?"],
+        buttons=[
+            {"text": "Explore Schools & Courses", "value": "flow_schools"},
+            {"text": "Scholarships & Financial Aid", "value": "flow_scholarships"},
+            {"text": "Campus & Facilities", "value": "flow_campus"},
+            {"text": "Co-curricular & Student Activities", "value": "flow_cocurricular"},
+            {"text": "Placements Overview", "value": "flow_placements"},
+            {"text": "Contact University", "value": "flow_contact"},
+            {"text": "Exit", "value": "exit"}
+        ],
+        input_type="button"
+    )
+
+@router.post("/api/message", response_model=BotResponse)
+@limiter.limit("30/minute")
+async def chat_message(request: Request, user_input: UserInput):
+    session_id = user_input.session_id
+    text = user_input.message
+    
+    # Check if this is the Name submission
+    if not session_id and text:
+        return handle_new_user(text)
+
+    session = get_session(session_id)
+    if not session:
+        return BotResponse(
+            session_id="", 
+            messages=["Session expired. Please restart."], 
+            buttons=[{"text": "Restart", "value": "restart"}], 
             input_type="button"
         )
 
-    # Dispatch logic based on payload/message
-    # We will implement a dispatcher here.
-    # For now, just echo logic until flows are ready.
+    state = session.get("state")
     
-    print(f"DEBUG: calling process_flow with text: {text}")
+    if state == "AWAITING_MOBILE":
+        return handle_awaiting_mobile(session, session_id, text)
+
+    # Dispatch logic based on payload/message
+    logger.info(f"calling process_flow with text: {text}")
     response = await process_flow(session, text)
-    print("DEBUG: process_flow returned successfully")
+    logger.info("process_flow returned successfully")
     return response
 
 # Placeholder for the dispatcher

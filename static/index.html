@@ -11,6 +11,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <link rel="icon" href="favicon.jpeg" type="image/jpeg">
     <link rel="icon" href="https://geetauniversity.edu.in/wp-content/uploads/2022/07/Gu-Favicon.png" type="image/png">
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
 </head>
 
 <body>
@@ -35,7 +36,7 @@
 
             <div id="input-area" class="input-area">
                 <div class="input-wrapper">
-                    <input type="text" id="user-input" placeholder="Type your message..." autocomplete="off">
+                    <textarea id="user-input" rows="1" placeholder="Type your message..." autocomplete="off"></textarea>
                     <button id="send-btn" onclick="sendMessage()">
                         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
                             <path d="M22 2L11 13" stroke="white" stroke-width="2" stroke-linecap="round"
